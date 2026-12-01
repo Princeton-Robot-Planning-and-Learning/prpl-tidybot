@@ -41,6 +41,9 @@ from prpl_tidybot.marker_detector.constants import (
 )
 from prpl_tidybot.marker_detector.extrinsics import FloorProjector, load_extrinsics
 from prpl_tidybot.marker_detector.publisher import Publisher
+from prpl_tidybot.marker_detector.realsense_image_publisher import (
+    RealSenseImagePublisher,
+)
 from prpl_tidybot.marker_detector.utils import get_camera_params
 
 
@@ -354,6 +357,7 @@ def main(
     debug: bool = False,
     inverse_heading: bool = True,
     lab: str | None = None,
+    realsense: bool = False,
 ) -> None:
     """Spawn the camera-server subprocesses, then run the detector publisher.
 
@@ -387,6 +391,12 @@ def main(
         hostname=host, camera_ports=ceiling_camera_ports
     )
     Thread(target=ceiling_publisher.run, daemon=True).start()
+
+    # Optional RealSense color+depth publisher on its own port. Needs
+    # `pyrealsense2` on this host, hence opt-in.
+    if realsense:
+        realsense_publisher = RealSenseImagePublisher(hostname=host)
+        Thread(target=realsense_publisher.run, daemon=True).start()
 
     MarkerDetectorServer(
         hostname=host,
@@ -425,6 +435,14 @@ def cli() -> None:
             " from conf/lab/<lab>.yaml."
         ),
     )
+    parser.add_argument(
+        "--realsense",
+        action="store_true",
+        help=(
+            "Also publish RealSense color+depth frames on REALSENSE_IMAGE_PORT"
+            " (requires pyrealsense2)."
+        ),
+    )
     args = parser.parse_args()
     main(
         host=args.host,
@@ -432,6 +450,7 @@ def cli() -> None:
         debug=args.debug,
         inverse_heading=args.inverse_heading,
         lab=args.lab,
+        realsense=args.realsense,
     )
 
 

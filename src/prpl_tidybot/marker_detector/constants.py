@@ -12,6 +12,13 @@ CAMERA_SERVER_PORTS = (6000, 6001)
 # JPEG-encoded frames from the top ceiling camera, for off-host renderers
 # (e.g. the video recorder on the NUC).
 CEILING_IMAGE_PORT = 6003
+# JPEG color + 16-bit PNG depth from the RealSense D455 (see
+# `RealSenseImagePublisher`). Stream settings are conservative so they also fit
+# a USB 2 link.
+REALSENSE_IMAGE_PORT = 6004
+REALSENSE_WIDTH = 640
+REALSENSE_HEIGHT = 480
+REALSENSE_FPS = 15
 
 # ArUco markers used to label the robot. Four stickers, one on each top corner of
 # the chassis, in the order assumed by the multi-marker pose fusion (top-left,

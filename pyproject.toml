@@ -93,6 +93,7 @@ module = [
     "matplotlib.*",
     "spatialmath.*",
     "pybullet",
+    "pyrealsense2",
 ]
 ignore_missing_imports = true
 
