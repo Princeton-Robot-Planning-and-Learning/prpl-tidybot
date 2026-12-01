@@ -1,0 +1,179 @@
+"""Play a planned (state, action) trajectory on the TidyBot with the repo's plan executor.
+
+Run on the NUC, with the base server and arm server up and the marker detector running on the laptop:
+
+    python scripts/run_trajectory.py [--reset-arm] < trajectory.json
+    python scripts/run_trajectory.py --fake        < trajectory.json    # fake hardware: nothing moves
+
+stdin is {"steps": [{"s": {robot features}, "a": [11 floats]}, ...]}: per step the planned robot state (base pose in
+the map frame, 7 arm joints, gripper) and the kinder action taken from it (base delta, 7 joint deltas, gripper
+command), as the planner in a kinder environment produced them. The log goes to stderr; the result is the stdout line
+starting "@@RESULT " followed by JSON {"ok", "why", "ticks", "final": {"base", "joints", "gripper"}}.
+
+Safety:
+  * Connecting the arm with --reset-arm OPENS the gripper and retracts the arm. Leave it off while the hand holds
+    something (a place): the arm then holds where it is.
+  * Nothing moves unless the robot is where the plan started (base within 0.15 m / 0.2 rad, arm joints within
+    0.25 rad of the first planned state).
+  * A wall-clock limit (--max-seconds), and the arm and base are always released at the end, also on Ctrl-C or SIGTERM.
+"""
+
+import argparse
+import json
+import math
+import signal
+import sys
+import time
+
+import numpy as np
+from kinder.envs.kinematic3d.object_types import (
+    Kinematic3DEnvTypeFeatures,
+    Kinematic3DRobotType,
+)
+from kinder.envs.kinematic3d.prpl3d import PrplLab3DObjectCentricState
+from relational_structs import Object
+from relational_structs.utils import create_state_from_dict
+
+from prpl_tidybot.interfaces.base_interface import RealBaseInterface
+from prpl_tidybot.interfaces.camera_interface import FakeCameraInterface
+from prpl_tidybot.interfaces.interface import FakeInterface, RealInterface
+from prpl_tidybot.interfaces.real_arm_interface import RealArmInterface
+from prpl_tidybot.real_env import RealTidyBotEnv
+from prpl_tidybot.real_sim.perceivers.kinematic3d import PrplLab3DPerceiver
+from prpl_tidybot.real_sim.plan_executors.arm_motion3d import (
+    StreamingArmMotion3DPlanExecutor,
+)
+from prpl_tidybot.real_sim.plan_executors.base_motion3d import (
+    PurePursuitBaseMotion3DPlanExecutor,
+)
+from prpl_tidybot.real_sim.plan_executors.distance_factories import (
+    create_kinova_distance_fn,
+)
+from prpl_tidybot.real_sim.plan_executors.failures import ExecutionFailure
+from prpl_tidybot.real_sim.plan_executors.kinematic3d import (
+    Kinematic3DPlanExecutor,
+)
+
+RESULT_MARK = "@@RESULT "
+START_BASE_TOLERANCE = (0.15, 0.2)  # m, rad
+START_ARM_TOLERANCE = 0.25  # rad per joint
+
+
+def log(*args: object) -> None:
+    """Log line to stderr (stdout carries only the result)."""
+    print(*args, file=sys.stderr, flush=True)
+
+
+def build_trajectory(steps: list[dict]) -> list:
+    """The (state, action) pairs the executor takes, from the JSON steps."""
+    robot = Object("robot", Kinematic3DRobotType)
+    out = []
+    for step in steps:
+        state = create_state_from_dict(
+            {robot: step["s"]}, Kinematic3DEnvTypeFeatures, state_cls=PrplLab3DObjectCentricState
+        )
+        out.append((state, np.array(step["a"], dtype=np.float64)))
+    return out
+
+
+def start_problem(trajectory: list, obs) -> str | None:
+    """Why the robot is not where the plan started, or None."""
+    state = trajectory[0][0]
+    robot = state.get_object_from_name("robot")
+    dx = obs.map_base_pose.x - state.get(robot, "pos_base_x")
+    dy = obs.map_base_pose.y - state.get(robot, "pos_base_y")
+    dr = (obs.map_base_pose.theta() - state.get(robot, "pos_base_rot") + math.pi) % (2 * math.pi) - math.pi
+    if math.hypot(dx, dy) > START_BASE_TOLERANCE[0] or abs(dr) > START_BASE_TOLERANCE[1]:
+        return (f"the base is {math.hypot(dx, dy):.2f} m and {abs(dr):.2f} rad from where the plan started "
+                f"(map pose now {obs.map_base_pose.x:+.2f}, {obs.map_base_pose.y:+.2f}, {obs.map_base_pose.theta():+.2f})")
+    for j in range(7):
+        err = abs((obs.arm_conf[j] - state.get(robot, f"joint_{j + 1}") + math.pi) % (2 * math.pi) - math.pi)
+        if err > START_ARM_TOLERANCE:
+            return f"arm joint {j + 1} is {err:.2f} rad from where the plan started"
+    return None
+
+
+def play(args: argparse.Namespace, trajectory: list) -> dict:
+    """Bring up the env, check the start, run the executor. Returns the result dict."""
+    if args.fake:
+        interface = FakeInterface()
+    else:
+        interface = RealInterface(
+            arm_interface=RealArmInterface(reset_arm=args.reset_arm),
+            base_interface=RealBaseInterface(),
+            camera_interface=FakeCameraInterface(),
+        )
+    env = RealTidyBotEnv(interface)
+    perceiver = PrplLab3DPerceiver(num_cubes=0)
+    result: dict = {"ok": False, "why": "not started", "ticks": 0}
+    try:
+        obs, info = env.reset()
+        state = perceiver.reset(obs, info)
+        problem = None if args.fake else start_problem(trajectory, obs)
+        if problem:
+            return {"ok": False, "why": "not moved: " + problem, "ticks": 0}
+        executor = Kinematic3DPlanExecutor(
+            base_executor=PurePursuitBaseMotion3DPlanExecutor(),
+            arm_executor=StreamingArmMotion3DPlanExecutor(
+                distance_fn=create_kinova_distance_fn(),
+                max_iter_total=args.max_arm_ticks,
+                gripper_dwell_ticks=args.gripper_dwell_ticks,
+                gripper_close_position=args.close_position,
+                **{k: v for k, v in (("advance_radius", args.advance_radius), ("arrival_tolerance", args.arrival_tolerance)) if v is not None},
+            ),
+        )
+        executor.set_trajectory(trajectory)
+        t0, ticks = time.time(), 0
+        while not executor.done(state):
+            if time.time() - t0 > args.max_seconds:
+                raise ExecutionFailure(f"stopped: more than {args.max_seconds:.0f} s")
+            real_action, _ = executor.step(state)
+            obs, _, _, _, info = env.step(real_action)
+            state = perceiver.step(obs, info)
+            ticks += 1
+        result = {"ok": True, "why": None, "ticks": ticks}
+    except (ExecutionFailure, KeyboardInterrupt) as ex:
+        result = {"ok": False, "why": f"{type(ex).__name__}: {ex}", "ticks": result["ticks"]}
+    finally:
+        try:
+            obs = interface.get_observation()
+            result["final"] = {
+                "base": [obs.map_base_pose.x, obs.map_base_pose.y, obs.map_base_pose.theta()],
+                "joints": [float(j) for j in obs.arm_conf],
+                "gripper": float(obs.gripper),
+            }
+        except Exception as ex:  # pylint: disable=broad-except
+            result["final_error"] = str(ex)
+        if not args.fake:  # release the arm's torque loop and the base's control loop
+            interface.arm_interface.close()
+            interface.base_interface.close()
+    return result
+
+
+def main() -> int:
+    """Read the trajectory from stdin, play it, print the result."""
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--fake", action="store_true", help="fake hardware: nothing moves, no servers needed")
+    parser.add_argument("--reset-arm", action="store_true", help="open the gripper and retract the arm first (NOT while holding)")
+    parser.add_argument("--max-seconds", type=float, default=240.0)
+    parser.add_argument("--advance-radius", type=float, default=None, help="how close to a waypoint before the next, weighted joint distance (default: the executor's own, 0.2)")
+    parser.add_argument("--arrival-tolerance", type=float, default=None, help="how close to the last waypoint to be done (default: the executor's own, 0.1)")
+    parser.add_argument("--max-arm-ticks", type=int, default=600, help="per arm segment, at 10 Hz")
+    parser.add_argument("--gripper-dwell-ticks", type=int, default=20, help="ticks the arm waits while the gripper closes")
+    parser.add_argument("--close-position", type=float, default=1.0, help="gripper close command in (0, 1]")
+    args = parser.parse_args()
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+
+    steps = json.load(sys.stdin)["steps"]
+    trajectory = build_trajectory(steps)
+    acts = np.array([a for _, a in trajectory])
+    log(f"{len(trajectory)} steps; base moves in {int((np.abs(acts[:, :3]) > 1e-4).any(1).sum())}, "
+        f"arm/gripper in {int((np.abs(acts[:, 3:]) > 1e-4).any(1).sum())}; mode: "
+        f"{'FAKE' if args.fake else 'REAL'}{' (arm reset first)' if args.reset_arm else ''}")
+    result = play(args, trajectory)
+    print("\n" + RESULT_MARK + json.dumps(result), flush=True)  # libraries print to stdout too: mark our line
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
