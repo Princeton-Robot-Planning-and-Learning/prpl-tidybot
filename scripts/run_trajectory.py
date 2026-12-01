@@ -15,7 +15,9 @@ Safety:
     something (a place): the arm then holds where it is.
   * Nothing moves unless the robot is where the plan started (base within 0.15 m / 0.2 rad, arm joints within
     0.25 rad of the first planned state).
-  * A wall-clock limit (--max-seconds), and the arm and base are always released at the end, also on Ctrl-C or SIGTERM.
+  * A wall-clock limit (--max-seconds), and the arm and base are always released at the end, also on Ctrl-C, SIGTERM or
+    SIGHUP. To stop it from anywhere:  ssh tidybot-nuc-prpl 'pkill -TERM -f run_trajectory.py'. If its commands stop for
+    0.25 s (2.5 control periods) the base and arm controllers hold their pose by themselves.
 """
 
 import argparse
@@ -162,7 +164,8 @@ def main() -> int:
     parser.add_argument("--gripper-dwell-ticks", type=int, default=20, help="ticks the arm waits while the gripper closes")
     parser.add_argument("--close-position", type=float, default=1.0, help="gripper close command in (0, 1]")
     args = parser.parse_args()
-    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    for sig in (signal.SIGTERM, signal.SIGHUP):  # `pkill run_trajectory.py`, or the ssh session dropping
+        signal.signal(sig, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
 
     steps = json.load(sys.stdin)["steps"]
     trajectory = build_trajectory(steps)
