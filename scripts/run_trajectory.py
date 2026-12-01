@@ -16,7 +16,7 @@ Safety:
   * Nothing moves unless the robot is where the plan started (base within 0.15 m / 0.2 rad, arm joints within
     0.25 rad of the first planned state).
   * A wall-clock limit (--max-seconds), and the arm and base are always released at the end, also on Ctrl-C, SIGTERM or
-    SIGHUP. To stop it from anywhere:  ssh tidybot-nuc-prpl 'pkill -TERM -f run_trajectory.py'. If its commands stop for
+    SIGHUP. To stop it from anywhere:  ssh tidybot-nuc-prpl "pkill -TERM -f '[r]un_trajectory.py'". If its commands stop for
     0.25 s (2.5 control periods) the base and arm controllers hold their pose by themselves.
 """
 
