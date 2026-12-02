@@ -97,7 +97,7 @@ def start_problem(trajectory: list, obs) -> str | None:
     return None
 
 
-def log_close(planned, obs) -> None:
+def log_close(planned, obs) -> dict:
     """At the first close command: how far the robot is from the planned grasp state (base m / rad, joints rad)."""
     robot = planned.get_object_from_name("robot")
     dx = obs.map_base_pose.x - planned.get(robot, "pos_base_x")
@@ -105,7 +105,8 @@ def log_close(planned, obs) -> None:
     dr = (obs.map_base_pose.theta() - planned.get(robot, "pos_base_rot") + math.pi) % (2 * math.pi) - math.pi
     dj = [(obs.arm_conf[j] - planned.get(robot, f"joint_{j + 1}") + math.pi) % (2 * math.pi) - math.pi for j in range(7)]  # wrapped: +-2 pi is the same angle
     log(f"GRASP CHECK base off by ({dx:+.3f}, {dy:+.3f}) m, {dr:+.3f} rad; joints off by " + " ".join(f"{d:+.2f}" for d in dj)
-        + f" (max {max(abs(d) for d in dj):.2f} rad). Small = the arm got where planned, so a miss is perception.")
+        + f" (max {max(abs(d) for d in dj):.2f} rad). Small = the arm got where planned.")
+    return {"base_off_m": [dx, dy], "base_off_rad": dr, "joints_off_rad": dj}
 
 
 def _wrap(angle: float) -> float:
@@ -195,7 +196,7 @@ def play(args: argparse.Namespace, trajectory: list) -> dict:
                 settle = settle_at_grasp(env, obs, [grasp_state.get(robot, f"joint_{j + 1}") for j in range(7)], args)
                 obs = settle.pop("obs")
                 result["grasp_settle"] = settle
-                log_close(grasp_state, obs)
+                result["grasp_check"] = log_close(grasp_state, obs)
                 state = perceiver.step(obs, info)
             executor = make_executor()
             executor.set_trajectory(part)
