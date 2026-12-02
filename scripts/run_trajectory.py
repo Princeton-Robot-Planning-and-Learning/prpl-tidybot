@@ -144,6 +144,7 @@ def play(args: argparse.Namespace, trajectory: list) -> dict:
         holding = args.holding
         close_plan = next((st for st, a in trajectory if a[10] < -0.5), None)  # planned robot state at the first close
         logged_close = False
+        prev_map, base_ticks, stale_ticks = None, 0, 0  # base diagnostics: is the marker pose fresh each tick?
         t0, ticks = time.time(), 0
         while not executor.done(state):
             if time.time() - t0 > args.max_seconds:
@@ -161,11 +162,21 @@ def play(args: argparse.Namespace, trajectory: list) -> dict:
             obs, _, _, _, info = env.step(real_action)
             state = perceiver.step(obs, info)
             ticks += 1
+            now_map = (obs.map_base_pose.x, obs.map_base_pose.y, obs.map_base_pose.theta())
+            tgt = real_action.base_pose_target_map
+            if math.hypot(tgt.x - now_map[0], tgt.y - now_map[1]) > 0.01:  # the base is being driven: one line per tick
+                base_ticks += 1
+                stale = prev_map == now_map  # identical to the last tick: the marker detector gave no new pose
+                stale_ticks += stale
+                log(f"  base tick {ticks:4d} map ({now_map[0]:+.3f}, {now_map[1]:+.3f}, {now_map[2]:+.2f}) odom "
+                    f"({obs.base_pose.x:+.3f}, {obs.base_pose.y:+.3f}, {obs.base_pose.theta():+.2f}) target ({tgt.x:+.3f}, {tgt.y:+.3f})"
+                    + ("  STALE map pose" if stale else ""))
+            prev_map = now_map
             if ticks % 10 == 1:  # progress, every second
                 log(f"tick {ticks:4d}  {time.time() - t0:5.1f}s  base ({obs.map_base_pose.x:+.2f}, {obs.map_base_pose.y:+.2f}, "
                     f"{obs.map_base_pose.theta():+.2f})  gripper {obs.gripper:.2f} (commanded {real_action.gripper_goal:.2f})  joints "
                     + " ".join(f"{j:+.2f}" for j in obs.arm_conf))
-        log(f"done after {ticks} ticks")
+        log(f"done after {ticks} ticks; base driven on {base_ticks}, map pose unchanged (stale) on {stale_ticks} of them")
         result = {"ok": True, "why": None, "ticks": ticks}
     except (ExecutionFailure, KeyboardInterrupt) as ex:
         result = {"ok": False, "why": f"{type(ex).__name__}: {ex}", "ticks": result["ticks"]}
