@@ -21,6 +21,7 @@ Safety:
 """
 
 import argparse
+import dataclasses
 import json
 import math
 import signal
@@ -126,17 +127,27 @@ def play(args: argparse.Namespace, trajectory: list) -> dict:
             ),
         )
         executor.set_trajectory(trajectory)
+        # The repo's executors hold the gripper at its MEASURED opening during base moves and after an arm segment ends
+        # (a closed gripper on a can reads, say, 0.5, and commanding 0.5 removes the squeeze, so the object can slip out).
+        # So: once a close is commanded, keep commanding "closed" until an open. --holding: the hand already holds something.
+        holding = args.holding
         t0, ticks = time.time(), 0
         while not executor.done(state):
             if time.time() - t0 > args.max_seconds:
                 raise ExecutionFailure(f"stopped: more than {args.max_seconds:.0f} s")
-            real_action, _ = executor.step(state)
+            real_action, sim_action = executor.step(state)
+            if float(sim_action[10]) < -0.5:
+                holding = True
+            elif float(sim_action[10]) > 0.5:
+                holding = False
+            if holding:
+                real_action = dataclasses.replace(real_action, gripper_goal=args.close_position)
             obs, _, _, _, info = env.step(real_action)
             state = perceiver.step(obs, info)
             ticks += 1
             if ticks % 10 == 1:  # progress, every second
                 log(f"tick {ticks:4d}  {time.time() - t0:5.1f}s  base ({obs.map_base_pose.x:+.2f}, {obs.map_base_pose.y:+.2f}, "
-                    f"{obs.map_base_pose.theta():+.2f})  gripper {obs.gripper:.2f}  joints "
+                    f"{obs.map_base_pose.theta():+.2f})  gripper {obs.gripper:.2f} (commanded {real_action.gripper_goal:.2f})  joints "
                     + " ".join(f"{j:+.2f}" for j in obs.arm_conf))
         log(f"done after {ticks} ticks")
         result = {"ok": True, "why": None, "ticks": ticks}
@@ -163,6 +174,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--fake", action="store_true", help="fake hardware: nothing moves, no servers needed")
     parser.add_argument("--reset-arm", action="store_true", help="open the gripper and retract the arm first (NOT while holding)")
+    parser.add_argument("--holding", action="store_true", help="the hand already holds something (a place): keep it closed until the plan opens it")
     parser.add_argument("--max-seconds", type=float, default=240.0)
     parser.add_argument("--advance-radius", type=float, default=0.4, help="how close to a waypoint before the next, weighted joint distance. 0.4 is the repo's real-pipeline value (conf/env/kinematic-shelf3d-o1.yaml): the arm's compliant controller settles short of its target, and 0.2 stalled at waypoint 3 on this robot")
     parser.add_argument("--arrival-tolerance", type=float, default=0.4, help="how close to the last waypoint to be done (the repo's real-pipeline value)")
