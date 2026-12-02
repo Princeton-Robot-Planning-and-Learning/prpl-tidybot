@@ -53,6 +53,7 @@ from prpl_tidybot.real_sim.plan_executors.distance_factories import (
     create_kinova_distance_fn,
 )
 from prpl_tidybot.real_sim.plan_executors.failures import ExecutionFailure
+from prpl_tidybot.structs import TidyBotAction
 from prpl_tidybot.real_sim.plan_executors.kinematic3d import (
     Kinematic3DPlanExecutor,
 )
@@ -107,6 +108,40 @@ def log_close(planned, obs) -> None:
         + f" (max {max(abs(d) for d in dj):.2f} rad). Small = the arm got where planned, so a miss is perception.")
 
 
+def _wrap(angle: float) -> float:
+    return (angle + math.pi) % (2 * math.pi) - math.pi
+
+
+def settle_at_grasp(env: RealTidyBotEnv, obs, grasp_state, args: argparse.Namespace) -> dict:
+    """Hold the arm at the planned grasp joints with the gripper OPEN until it has settled there, so the fingers close on
+    the object and not on the air in front of it. Settled: every joint within --settle-tol of the plan and not moving.
+    The arm's compliant controller can stop a few hundredths of a rad short for good, so it also ends when the arm has
+    stood still for 10 ticks, and at --settle-seconds; either way the result says how far off it was. Nothing is
+    compensated: the target stays the planned pose."""
+    robot = grasp_state.get_object_from_name("robot")
+    # Per joint, the planned angle on the branch the arm is on now (never a 2 pi swing).
+    goal = [obs.arm_conf[j] + _wrap(grasp_state.get(robot, f"joint_{j + 1}") - obs.arm_conf[j]) for j in range(7)]
+    t0, still, prev = time.time(), 0, list(obs.arm_conf)
+    while True:
+        err = max(abs(obs.arm_conf[j] - goal[j]) for j in range(7))
+        moved = max(abs(obs.arm_conf[j] - prev[j]) for j in range(7))
+        still = still + 1 if moved < args.settle_still else 0
+        waited = time.time() - t0
+        if err <= args.settle_tol and still >= 3:
+            how = "within tolerance"
+        elif still >= 10:
+            how = "stopped moving short of the pose"
+        elif waited > args.settle_seconds:
+            how = "time limit"
+        else:
+            prev = list(obs.arm_conf)
+            obs = env.step(TidyBotAction(arm_goal=goal, base_pose_target_map=obs.map_base_pose, gripper_goal=0.0))[0]
+            continue
+        log(f"SETTLE at the grasp pose: {how} after {waited:.1f} s; worst joint {err:.3f} rad off (tolerance {args.settle_tol})")
+        return {"settled": how == "within tolerance", "how": how, "seconds": round(waited, 2),
+                "worst_joint_rad": round(err, 4), "obs": obs}
+
+
 def play(args: argparse.Namespace, trajectory: list) -> dict:
     """Bring up the env, check the start, run the executor. Returns the result dict."""
     if args.fake:
@@ -126,60 +161,76 @@ def play(args: argparse.Namespace, trajectory: list) -> dict:
         problem = None if args.fake else start_problem(trajectory, obs)
         if problem:
             return {"ok": False, "why": "not moved: " + problem, "ticks": 0}
-        executor = Kinematic3DPlanExecutor(
-            base_executor=PurePursuitBaseMotion3DPlanExecutor(),
-            arm_executor=StreamingArmMotion3DPlanExecutor(
-                distance_fn=create_kinova_distance_fn(),
-                max_iter_total=args.max_arm_ticks,
-                gripper_dwell_ticks=args.gripper_dwell_ticks,
-                gripper_close_position=args.close_position,
-                advance_radius=args.advance_radius,
-                arrival_tolerance=args.arrival_tolerance,
-            ),
-        )
-        executor.set_trajectory(trajectory)
+        distance_fn = create_kinova_distance_fn()
+
+        def make_executor() -> Kinematic3DPlanExecutor:
+            return Kinematic3DPlanExecutor(
+                base_executor=PurePursuitBaseMotion3DPlanExecutor(),
+                arm_executor=StreamingArmMotion3DPlanExecutor(
+                    distance_fn=distance_fn,
+                    max_iter_total=args.max_arm_ticks,
+                    gripper_dwell_ticks=args.gripper_dwell_ticks,
+                    gripper_close_position=args.close_position,
+                    advance_radius=args.advance_radius,
+                    arrival_tolerance=args.arrival_tolerance,
+                ),
+            )
+
+        # The executor starts the close as soon as the arm is within advance_radius of the grasp pose (several cm at the
+        # hand), and the arm arrives while the fingers are already closing. So the trajectory is played in two parts, split
+        # at the first close: the approach, then a hold at the planned grasp pose with the gripper OPEN until the arm has
+        # settled there, then the close, lift and retreat.
+        split = next((i for i, (_, a) in enumerate(trajectory) if a[10] < -0.5), None)
+        parts = [trajectory] if split is None or split == 0 else [trajectory[:split], trajectory[split:]]
+        # The hand's planned absolute pose at the close step, the executor's own target for the approach's last waypoint.
+        grasp_state = trajectory[split][0] if split else None
         # The repo's executors hold the gripper at its MEASURED opening during base moves and after an arm segment ends
         # (a closed gripper on a can reads, say, 0.5, and commanding 0.5 removes the squeeze, so the object can slip out).
         # So: once a close is commanded, keep commanding "closed" until an open. --holding: the hand already holds something.
         holding = args.holding
-        close_plan = next((st for st, a in trajectory if a[10] < -0.5), None)  # planned robot state at the first close
-        logged_close = False
         prev_map, base_ticks, stale_ticks = None, 0, 0  # base diagnostics: is the marker pose fresh each tick?
         t0, ticks = time.time(), 0
-        while not executor.done(state):
-            if time.time() - t0 > args.max_seconds:
-                raise ExecutionFailure(f"stopped: more than {args.max_seconds:.0f} s")
-            real_action, sim_action = executor.step(state)
-            if float(sim_action[10]) < -0.5:
-                if not logged_close and close_plan is not None:  # planned vs measured where the grasp happens: perception or tracking?
-                    logged_close = True
-                    log_close(close_plan, obs)
-                holding = True
-            elif float(sim_action[10]) > 0.5:
-                holding = False
-            if holding:
-                real_action = dataclasses.replace(real_action, gripper_goal=args.close_position)
-            obs, _, _, _, info = env.step(real_action)
-            state = perceiver.step(obs, info)
-            ticks += 1
-            now_map = (obs.map_base_pose.x, obs.map_base_pose.y, obs.map_base_pose.theta())
-            tgt = real_action.base_pose_target_map
-            if math.hypot(tgt.x - now_map[0], tgt.y - now_map[1]) > 0.01:  # the base is being driven: one line per tick
-                base_ticks += 1
-                stale = prev_map == now_map  # identical to the last tick: the marker detector gave no new pose
-                stale_ticks += stale
-                log(f"  base tick {ticks:4d} map ({now_map[0]:+.3f}, {now_map[1]:+.3f}, {now_map[2]:+.2f}) odom "
-                    f"({obs.base_pose.x:+.3f}, {obs.base_pose.y:+.3f}, {obs.base_pose.theta():+.2f}) target ({tgt.x:+.3f}, {tgt.y:+.3f})"
-                    + ("  STALE map pose" if stale else ""))
-            prev_map = now_map
-            if ticks % 10 == 1:  # progress, every second
-                log(f"tick {ticks:4d}  {time.time() - t0:5.1f}s  base ({obs.map_base_pose.x:+.2f}, {obs.map_base_pose.y:+.2f}, "
-                    f"{obs.map_base_pose.theta():+.2f})  gripper {obs.gripper:.2f} (commanded {real_action.gripper_goal:.2f})  joints "
-                    + " ".join(f"{j:+.2f}" for j in obs.arm_conf))
+        for n_part, part in enumerate(parts):
+            if n_part == 1:
+                settle = settle_at_grasp(env, obs, grasp_state, args)
+                obs = settle.pop("obs")
+                result["grasp_settle"] = settle
+                log_close(grasp_state, obs)
+                state = perceiver.step(obs, info)
+            executor = make_executor()
+            executor.set_trajectory(part)
+            while not executor.done(state):
+                if time.time() - t0 > args.max_seconds:
+                    raise ExecutionFailure(f"stopped: more than {args.max_seconds:.0f} s")
+                real_action, sim_action = executor.step(state)
+                if float(sim_action[10]) < -0.5:
+                    holding = True
+                elif float(sim_action[10]) > 0.5:
+                    holding = False
+                if holding:
+                    real_action = dataclasses.replace(real_action, gripper_goal=args.close_position)
+                obs, _, _, _, info = env.step(real_action)
+                state = perceiver.step(obs, info)
+                ticks += 1
+                result["ticks"] = ticks
+                now_map = (obs.map_base_pose.x, obs.map_base_pose.y, obs.map_base_pose.theta())
+                tgt = real_action.base_pose_target_map
+                if math.hypot(tgt.x - now_map[0], tgt.y - now_map[1]) > 0.01:  # the base is being driven: one line per tick
+                    base_ticks += 1
+                    stale = prev_map == now_map  # identical to the last tick: the marker detector gave no new pose
+                    stale_ticks += stale
+                    log(f"  base tick {ticks:4d} map ({now_map[0]:+.3f}, {now_map[1]:+.3f}, {now_map[2]:+.2f}) odom "
+                        f"({obs.base_pose.x:+.3f}, {obs.base_pose.y:+.3f}, {obs.base_pose.theta():+.2f}) target ({tgt.x:+.3f}, {tgt.y:+.3f})"
+                        + ("  STALE map pose" if stale else ""))
+                prev_map = now_map
+                if ticks % 10 == 1:  # progress, every second
+                    log(f"tick {ticks:4d}  {time.time() - t0:5.1f}s  base ({obs.map_base_pose.x:+.2f}, {obs.map_base_pose.y:+.2f}, "
+                        f"{obs.map_base_pose.theta():+.2f})  gripper {obs.gripper:.2f} (commanded {real_action.gripper_goal:.2f})  joints "
+                        + " ".join(f"{j:+.2f}" for j in obs.arm_conf))
         log(f"done after {ticks} ticks; base driven on {base_ticks}, map pose unchanged (stale) on {stale_ticks} of them")
-        result = {"ok": True, "why": None, "ticks": ticks}
+        result.update({"ok": True, "why": None, "ticks": ticks})
     except (ExecutionFailure, KeyboardInterrupt) as ex:
-        result = {"ok": False, "why": f"{type(ex).__name__}: {ex}", "ticks": result["ticks"]}
+        result.update({"ok": False, "why": f"{type(ex).__name__}: {ex}"})
     finally:
         try:
             obs = interface.get_observation()
@@ -207,6 +258,9 @@ def main() -> int:
     parser.add_argument("--arrival-tolerance", type=float, default=0.4, help="how close to the last waypoint to be done (the repo's real-pipeline value)")
     parser.add_argument("--max-arm-ticks", type=int, default=600, help="per arm segment, at 10 Hz")
     parser.add_argument("--gripper-dwell-ticks", type=int, default=30, help="ticks the arm waits at the grasp while the gripper closes (and the loose arm settles)")
+    parser.add_argument("--settle-tol", type=float, default=0.03, help="before closing: every joint within this many rad of the planned grasp pose (the compliant arm controller's steady-state error is a few hundredths)")
+    parser.add_argument("--settle-still", type=float, default=0.002, help="rad per tick below which a joint counts as not moving")
+    parser.add_argument("--settle-seconds", type=float, default=8.0, help="longest wait at the grasp pose before closing anyway")
     parser.add_argument("--close-position", type=float, default=1.0, help="gripper close command in (0, 1]")
     args = parser.parse_args()
     for sig in (signal.SIGTERM, signal.SIGHUP):  # `pkill run_trajectory.py`, or the ssh session dropping
