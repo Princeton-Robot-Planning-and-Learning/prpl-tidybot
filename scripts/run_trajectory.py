@@ -172,7 +172,7 @@ def play(args: argparse.Namespace, trajectory: list) -> dict:
             return {"ok": False, "why": "not moved: " + problem, "ticks": 0}
         distance_fn = create_kinova_distance_fn()
 
-        def make_executor() -> Kinematic3DPlanExecutor:
+        def make_executor(radius: float) -> Kinematic3DPlanExecutor:
             return Kinematic3DPlanExecutor(
                 base_executor=PurePursuitBaseMotion3DPlanExecutor(),
                 arm_executor=StreamingArmMotion3DPlanExecutor(
@@ -180,7 +180,7 @@ def play(args: argparse.Namespace, trajectory: list) -> dict:
                     max_iter_total=args.max_arm_ticks,
                     gripper_dwell_ticks=args.gripper_dwell_ticks,
                     gripper_close_position=args.close_position,
-                    advance_radius=args.advance_radius,
+                    advance_radius=radius,
                     arrival_tolerance=args.arrival_tolerance,
                 ),
             )
@@ -209,7 +209,7 @@ def play(args: argparse.Namespace, trajectory: list) -> dict:
                 fresh = interface.get_observation()
                 result["grasp_check"] = log_close(grasp_state, fresh)
                 state = perceiver.step(obs, info)
-            executor = make_executor()
+            executor = make_executor(args.advance_radius if n_part == 0 else args.advance_radius_after_close)  # a small radius is for the approach only: the lift stalls at 0.2
             executor.set_trajectory(part)
             while not executor.done(state):
                 if time.time() - t0 > args.max_seconds:
@@ -278,6 +278,7 @@ def main() -> int:
     parser.add_argument("--reset-arm", action="store_true", help="open the gripper and retract the arm first (NOT while holding)")
     parser.add_argument("--holding", action="store_true", help="the hand already holds something (a place): keep it closed until the plan opens it")
     parser.add_argument("--max-seconds", type=float, default=240.0)
+    parser.add_argument("--advance-radius-after-close", type=float, default=0.4, help="the advance radius for the lift and retreat after the first close (the approach uses --advance-radius)")
     parser.add_argument("--advance-radius", type=float, default=0.4, help="how close to a waypoint before the next, weighted joint distance. 0.4 is the repo's real-pipeline value (conf/env/kinematic-shelf3d-o1.yaml): the arm's compliant controller settles short of its target, and 0.2 stalled at waypoint 3 on this robot")
     parser.add_argument("--arrival-tolerance", type=float, default=0.4, help="how close to the last waypoint to be done (the repo's real-pipeline value)")
     parser.add_argument("--max-arm-ticks", type=int, default=600, help="per arm segment, at 10 Hz")
