@@ -121,7 +121,8 @@ def play(args: argparse.Namespace, trajectory: list) -> dict:
                 max_iter_total=args.max_arm_ticks,
                 gripper_dwell_ticks=args.gripper_dwell_ticks,
                 gripper_close_position=args.close_position,
-                **{k: v for k, v in (("advance_radius", args.advance_radius), ("arrival_tolerance", args.arrival_tolerance)) if v is not None},
+                advance_radius=args.advance_radius,
+                arrival_tolerance=args.arrival_tolerance,
             ),
         )
         executor.set_trajectory(trajectory)
@@ -163,10 +164,10 @@ def main() -> int:
     parser.add_argument("--fake", action="store_true", help="fake hardware: nothing moves, no servers needed")
     parser.add_argument("--reset-arm", action="store_true", help="open the gripper and retract the arm first (NOT while holding)")
     parser.add_argument("--max-seconds", type=float, default=240.0)
-    parser.add_argument("--advance-radius", type=float, default=None, help="how close to a waypoint before the next, weighted joint distance (default: the executor's own, 0.2)")
-    parser.add_argument("--arrival-tolerance", type=float, default=None, help="how close to the last waypoint to be done (default: the executor's own, 0.1)")
+    parser.add_argument("--advance-radius", type=float, default=0.4, help="how close to a waypoint before the next, weighted joint distance. 0.4 is the repo's real-pipeline value (conf/env/kinematic-shelf3d-o1.yaml): the arm's compliant controller settles short of its target, and 0.2 stalled at waypoint 3 on this robot")
+    parser.add_argument("--arrival-tolerance", type=float, default=0.4, help="how close to the last waypoint to be done (the repo's real-pipeline value)")
     parser.add_argument("--max-arm-ticks", type=int, default=600, help="per arm segment, at 10 Hz")
-    parser.add_argument("--gripper-dwell-ticks", type=int, default=20, help="ticks the arm waits while the gripper closes")
+    parser.add_argument("--gripper-dwell-ticks", type=int, default=30, help="ticks the arm waits at the grasp while the gripper closes (and the loose arm settles)")
     parser.add_argument("--close-position", type=float, default=1.0, help="gripper close command in (0, 1]")
     args = parser.parse_args()
     for sig in (signal.SIGTERM, signal.SIGHUP):  # `pkill run_trajectory.py`, or the ssh session dropping
