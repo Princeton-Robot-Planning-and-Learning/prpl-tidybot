@@ -112,15 +112,14 @@ def _wrap(angle: float) -> float:
     return (angle + math.pi) % (2 * math.pi) - math.pi
 
 
-def settle_at_grasp(env: RealTidyBotEnv, obs, grasp_state, args: argparse.Namespace) -> dict:
+def settle_at_grasp(env: RealTidyBotEnv, obs, planned: list[float], args: argparse.Namespace, gripper_goal: float = 0.0) -> dict:
     """Hold the arm at the planned grasp joints with the gripper OPEN until it has settled there, so the fingers close on
     the object and not on the air in front of it. Settled: every joint within --settle-tol of the plan and not moving.
     The arm's compliant controller can stop a few hundredths of a rad short for good, so it also ends when the arm has
     stood still for 10 ticks, and at --settle-seconds; either way the result says how far off it was. Nothing is
     compensated: the target stays the planned pose."""
-    robot = grasp_state.get_object_from_name("robot")
     # Per joint, the planned angle on the branch the arm is on now (never a 2 pi swing).
-    goal = [obs.arm_conf[j] + _wrap(grasp_state.get(robot, f"joint_{j + 1}") - obs.arm_conf[j]) for j in range(7)]
+    goal = [obs.arm_conf[j] + _wrap(planned[j] - obs.arm_conf[j]) for j in range(7)]
     t0, still, prev = time.time(), 0, list(obs.arm_conf)
     while True:
         err = max(abs(obs.arm_conf[j] - goal[j]) for j in range(7))
@@ -135,7 +134,7 @@ def settle_at_grasp(env: RealTidyBotEnv, obs, grasp_state, args: argparse.Namesp
             how = "time limit"
         else:
             prev = list(obs.arm_conf)
-            obs = env.step(TidyBotAction(arm_goal=goal, base_pose_target_map=obs.map_base_pose, gripper_goal=0.0))[0]
+            obs = env.step(TidyBotAction(arm_goal=goal, base_pose_target_map=obs.map_base_pose, gripper_goal=gripper_goal))[0]
             continue
         log(f"SETTLE at the grasp pose: {how} after {waited:.1f} s; worst joint {err:.3f} rad off (tolerance {args.settle_tol})")
         return {"settled": how == "within tolerance", "how": how, "seconds": round(waited, 2),
@@ -192,7 +191,8 @@ def play(args: argparse.Namespace, trajectory: list) -> dict:
         t0, ticks = time.time(), 0
         for n_part, part in enumerate(parts):
             if n_part == 1:
-                settle = settle_at_grasp(env, obs, grasp_state, args)
+                robot = grasp_state.get_object_from_name("robot")
+                settle = settle_at_grasp(env, obs, [grasp_state.get(robot, f"joint_{j + 1}") for j in range(7)], args)
                 obs = settle.pop("obs")
                 result["grasp_settle"] = settle
                 log_close(grasp_state, obs)
@@ -227,6 +227,13 @@ def play(args: argparse.Namespace, trajectory: list) -> dict:
                     log(f"tick {ticks:4d}  {time.time() - t0:5.1f}s  base ({obs.map_base_pose.x:+.2f}, {obs.map_base_pose.y:+.2f}, "
                         f"{obs.map_base_pose.theta():+.2f})  gripper {obs.gripper:.2f} (commanded {real_action.gripper_goal:.2f})  joints "
                         + " ".join(f"{j:+.2f}" for j in obs.arm_conf))
+        if args.settle_end:  # stand still at the plan's last pose (a wrist camera image is taken now)
+            last_state, last_action = trajectory[-1]
+            robot = last_state.get_object_from_name("robot")
+            goal = [last_state.get(robot, f"joint_{j + 1}") + float(last_action[3 + j]) for j in range(7)]
+            settle = settle_at_grasp(env, obs, goal, args, gripper_goal=args.close_position if holding else 0.0)
+            obs = settle.pop("obs")
+            result["end_settle"] = settle
         log(f"done after {ticks} ticks; base driven on {base_ticks}, map pose unchanged (stale) on {stale_ticks} of them")
         result.update({"ok": True, "why": None, "ticks": ticks})
     except (ExecutionFailure, KeyboardInterrupt) as ex:
@@ -258,6 +265,7 @@ def main() -> int:
     parser.add_argument("--arrival-tolerance", type=float, default=0.4, help="how close to the last waypoint to be done (the repo's real-pipeline value)")
     parser.add_argument("--max-arm-ticks", type=int, default=600, help="per arm segment, at 10 Hz")
     parser.add_argument("--gripper-dwell-ticks", type=int, default=30, help="ticks the arm waits at the grasp while the gripper closes (and the loose arm settles)")
+    parser.add_argument("--settle-end", action="store_true", help="after the last step, hold the arm at the plan's final joints until it has settled (for a camera image)")
     parser.add_argument("--settle-tol", type=float, default=0.03, help="before closing: every joint within this many rad of the planned grasp pose (the compliant arm controller's steady-state error is a few hundredths)")
     parser.add_argument("--settle-still", type=float, default=0.002, help="rad per tick below which a joint counts as not moving")
     parser.add_argument("--settle-seconds", type=float, default=8.0, help="longest wait at the grasp pose before closing anyway")
