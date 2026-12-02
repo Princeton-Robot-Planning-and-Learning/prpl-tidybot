@@ -188,6 +188,7 @@ def main() -> int:
     parser.add_argument("--intrinsics", help="JSON with K and dist if known: kept fixed (default: calibrated from the views)")
     parser.add_argument("--max-std-mm", type=float, default=3.0, help="board position spread across views that still counts as a good result")
     parser.add_argument("--max-std-deg", type=float, default=1.0)
+    parser.add_argument("--yes", action="store_true", help="skip the confirmation question (you are at the robot with the emergency stop in reach)")
     parser.add_argument("--force", action="store_true", help="write the file even if the quality check fails")
     args = parser.parse_args()
 
@@ -202,8 +203,10 @@ def main() -> int:
 
     from prpl_tidybot.interfaces.real_arm_interface import RealArmInterface  # only on the robot computer
     kin = HandKinematics()
-    if input(f"The arm will move up to {args.amplitude * 1.5:.2f} rad per joint around where it is, {args.views} poses. "
-             "Clear space, someone at the emergency stop. Run it? [y/N] ").strip().lower() != "y":
+    question = (f"The arm will move up to {args.amplitude * 1.5:.2f} rad per joint around where it is, {args.views} poses. "
+                "Clear space, someone at the emergency stop. Run it? [y/N] ")
+    if not args.yes and (not sys.stdin.isatty() or input(question).strip().lower() != "y"):
+        print(question + "-> not confirmed (needs a terminal: ssh -t ..., or pass --yes if you are standing at the robot)")
         return 1
     arm = RealArmInterface(reset_arm=False)  # leave the arm where it is
     views, poses = [], []
