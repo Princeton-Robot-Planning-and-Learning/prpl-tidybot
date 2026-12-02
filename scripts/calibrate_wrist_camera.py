@@ -126,6 +126,10 @@ class HandKinematics:
         from pybullet_helpers.robots.kinova import KinovaGen3RobotiqGripperPyBulletRobot
         self.robot = KinovaGen3RobotiqGripperPyBulletRobot(physics_client_id=p.connect(p.DIRECT))
 
+    def limits(self) -> tuple[list[float], list[float]]:
+        """Joint limits of the model (lower, upper); infinite for the continuous joints."""
+        return list(self.robot.joint_lower_limits), list(self.robot.joint_upper_limits)
+
     def pose(self, joints: list[float]) -> np.ndarray:
         q = list(self.robot.arm.get_joint_positions()) if hasattr(self.robot, "arm") else list(self.robot.get_joint_positions())
         q[:7] = [float(j) for j in joints]
@@ -134,12 +138,20 @@ class HandKinematics:
         return _mat(R.from_quat(ee.orientation).as_matrix(), np.array(ee.position))
 
 
-def sweep_goals(q0: list[float], n: int, amplitude: float) -> list[list[float]]:
+def sweep_goals(q0: list[float], n: int, amplitude: float, limits: tuple[list[float], list[float]] | None = None,
+                margin: float = 0.15) -> list[list[float]]:
     """n joint configurations around q0: every joint oscillates with its own period, so positions and orientations both
-    vary (hand-eye needs at least two different rotation axes). Starts and ends at q0."""
+    vary (hand-eye needs at least two different rotation axes). Starts and ends at q0. With joint `limits` (lower, upper),
+    no goal goes within `margin` rad of a limit, and none goes past q0 toward a limit that q0 is already that close to
+    (the home pose has joint 4 at -2.55 against a limit of about -2.6)."""
     periods = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 3.0, 2.0])  # cycles per sweep, per joint
     weight = np.array([1.0, 0.7, 0.7, 0.7, 1.2, 1.2, 1.5])  # the wrist joints turn the camera most for the least hand motion
-    return [[q0[j] + amplitude * weight[j] * np.sin(2 * np.pi * periods[j] * i / n) for j in range(7)] for i in range(n)]
+    goals = np.array([[q0[j] + amplitude * weight[j] * np.sin(2 * np.pi * periods[j] * i / n) for j in range(7)] for i in range(n)])
+    if limits is not None:
+        lo = np.minimum(np.array(q0), np.array(limits[0][:7]) + margin)
+        hi = np.maximum(np.array(q0), np.array(limits[1][:7]) - margin)
+        goals = np.clip(goals, lo, hi)
+    return goals.tolist()
 
 
 def move_and_wait(arm, goal: list[float], seconds: float, still_tol: float = 0.002) -> list[float]:
@@ -197,7 +209,7 @@ def main() -> int:
     views, poses = [], []
     try:
         q0 = [float(j) for j in arm.get_arm_state()]
-        for i, goal in enumerate(sweep_goals(q0, args.views, args.amplitude)):
+        for i, goal in enumerate(sweep_goals(q0, args.views, args.amplitude, kin.limits())):
             q = move_and_wait(arm, goal, args.settle_seconds)
             found = detect_board(board, fetch_wrist_image(), args.min_corners)
             if found is not None:
