@@ -133,6 +133,11 @@ def play(args: argparse.Namespace, trajectory: list) -> dict:
             obs, _, _, _, info = env.step(real_action)
             state = perceiver.step(obs, info)
             ticks += 1
+            if ticks % 10 == 1:  # progress, every second
+                log(f"tick {ticks:4d}  {time.time() - t0:5.1f}s  base ({obs.map_base_pose.x:+.2f}, {obs.map_base_pose.y:+.2f}, "
+                    f"{obs.map_base_pose.theta():+.2f})  gripper {obs.gripper:.2f}  joints "
+                    + " ".join(f"{j:+.2f}" for j in obs.arm_conf))
+        log(f"done after {ticks} ticks")
         result = {"ok": True, "why": None, "ticks": ticks}
     except (ExecutionFailure, KeyboardInterrupt) as ex:
         result = {"ok": False, "why": f"{type(ex).__name__}: {ex}", "ticks": result["ticks"]}
