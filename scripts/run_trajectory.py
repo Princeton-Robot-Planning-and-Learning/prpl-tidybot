@@ -96,6 +96,17 @@ def start_problem(trajectory: list, obs) -> str | None:
     return None
 
 
+def log_close(planned, obs) -> None:
+    """At the first close command: how far the robot is from the planned grasp state (base m / rad, joints rad)."""
+    robot = planned.get_object_from_name("robot")
+    dx = obs.map_base_pose.x - planned.get(robot, "pos_base_x")
+    dy = obs.map_base_pose.y - planned.get(robot, "pos_base_y")
+    dr = (obs.map_base_pose.theta() - planned.get(robot, "pos_base_rot") + math.pi) % (2 * math.pi) - math.pi
+    dj = [obs.arm_conf[j] - planned.get(robot, f"joint_{j + 1}") for j in range(7)]
+    log(f"GRASP CHECK base off by ({dx:+.3f}, {dy:+.3f}) m, {dr:+.3f} rad; joints off by " + " ".join(f"{d:+.2f}" for d in dj)
+        + f" (max {max(abs(d) for d in dj):.2f} rad). Small = the arm got where planned, so a miss is perception.")
+
+
 def play(args: argparse.Namespace, trajectory: list) -> dict:
     """Bring up the env, check the start, run the executor. Returns the result dict."""
     if args.fake:
@@ -131,12 +142,17 @@ def play(args: argparse.Namespace, trajectory: list) -> dict:
         # (a closed gripper on a can reads, say, 0.5, and commanding 0.5 removes the squeeze, so the object can slip out).
         # So: once a close is commanded, keep commanding "closed" until an open. --holding: the hand already holds something.
         holding = args.holding
+        close_plan = next((st for st, a in trajectory if a[10] < -0.5), None)  # planned robot state at the first close
+        logged_close = False
         t0, ticks = time.time(), 0
         while not executor.done(state):
             if time.time() - t0 > args.max_seconds:
                 raise ExecutionFailure(f"stopped: more than {args.max_seconds:.0f} s")
             real_action, sim_action = executor.step(state)
             if float(sim_action[10]) < -0.5:
+                if not logged_close and close_plan is not None:  # planned vs measured where the grasp happens: perception or tracking?
+                    logged_close = True
+                    log_close(close_plan, obs)
                 holding = True
             elif float(sim_action[10]) > 0.5:
                 holding = False
