@@ -102,7 +102,7 @@ def log_close(planned, obs) -> None:
     dx = obs.map_base_pose.x - planned.get(robot, "pos_base_x")
     dy = obs.map_base_pose.y - planned.get(robot, "pos_base_y")
     dr = (obs.map_base_pose.theta() - planned.get(robot, "pos_base_rot") + math.pi) % (2 * math.pi) - math.pi
-    dj = [obs.arm_conf[j] - planned.get(robot, f"joint_{j + 1}") for j in range(7)]
+    dj = [(obs.arm_conf[j] - planned.get(robot, f"joint_{j + 1}") + math.pi) % (2 * math.pi) - math.pi for j in range(7)]  # wrapped: +-2 pi is the same angle
     log(f"GRASP CHECK base off by ({dx:+.3f}, {dy:+.3f}) m, {dr:+.3f} rad; joints off by " + " ".join(f"{d:+.2f}" for d in dj)
         + f" (max {max(abs(d) for d in dj):.2f} rad). Small = the arm got where planned, so a miss is perception.")
 
