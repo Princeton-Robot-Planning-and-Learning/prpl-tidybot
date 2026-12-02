@@ -89,23 +89,31 @@ def solve(views: list[tuple[np.ndarray, np.ndarray]], hand_poses: list[np.ndarra
     r_t2c, t_t2c = [cv2.Rodrigues(r)[0] for r in rvecs], [t.reshape(3) for t in tvecs]
     r_g2b = [hand_poses[i][:3, :3] for i in keep]
     t_g2b = [hand_poses[i][:3, 3] for i in keep]
-    out = {}
-    for name, method in (("daniilidis", cv2.CALIB_HAND_EYE_DANIILIDIS), ("tsai", cv2.CALIB_HAND_EYE_TSAI)):
+    methods = {"tsai": cv2.CALIB_HAND_EYE_TSAI, "park": cv2.CALIB_HAND_EYE_PARK, "horaud": cv2.CALIB_HAND_EYE_HORAUD,
+               "andreff": cv2.CALIB_HAND_EYE_ANDREFF, "daniilidis": cv2.CALIB_HAND_EYE_DANIILIDIS}
+    out, spread = {}, {}
+    for name, method in methods.items():
         rot, t = cv2.calibrateHandEye(r_g2b, t_g2b, r_t2c, t_t2c, method=method)
         out[name] = _mat(rot, t)
-    t_hand_cam = out["daniilidis"]
-    # Quality: the board is fixed, so base <- hand <- camera <- board must give the same pose in every view.
-    boards = [hand_poses[i] @ t_hand_cam @ _mat(r, t) for i, r, t in zip(keep, r_t2c, t_t2c)]
-    pos = np.array([b[:3, 3] for b in boards])
-    mean_rot = R.from_matrix([b[:3, :3] for b in boards]).mean()
-    rot_dev = np.array([(R.from_matrix(b[:3, :3]) * mean_rot.inv()).magnitude() for b in boards])
-    dr = (R.from_matrix(out["daniilidis"][:3, :3]) * R.from_matrix(out["tsai"][:3, :3]).inv()).magnitude()
+        # Quality: the board is fixed, so base <- hand <- camera <- board must give the same pose in every view.
+        boards = [hand_poses[i] @ out[name] @ _mat(r, t_) for i, r, t_ in zip(keep, r_t2c, t_t2c)]
+        pos = np.array([b[:3, 3] for b in boards])
+        mean_rot = R.from_matrix([b[:3, :3] for b in boards]).mean()
+        rot_dev = np.array([(R.from_matrix(b[:3, :3]) * mean_rot.inv()).magnitude() for b in boards])
+        spread[name] = (float(np.sqrt((pos.std(axis=0) ** 2).sum()) * 1000), float(np.degrees(np.sqrt((rot_dev ** 2).mean()))))
+    best = min(spread, key=lambda n: spread[n][0] / 3.0 + spread[n][1])  # the solver whose board stays most still
+    t_hand_cam = out[best]
+    # How much the solvers disagree with each other: a well-determined problem gives the same answer from all of them.
+    diffs = {n: (float(np.linalg.norm(out[n][:3, 3] - t_hand_cam[:3, 3]) * 1000),
+                 float(np.degrees((R.from_matrix(out[n][:3, :3]) * R.from_matrix(t_hand_cam[:3, :3]).inv()).magnitude()))) for n in out}
+    dr = max(d[1] for d in diffs.values())
+    dt = max(d[0] for d in diffs.values())
     return {
         "K": k, "dist": dist.flatten(), "T_hand_cam": t_hand_cam, "n_views_used": len(keep), "n_views": len(views),
         "reprojection_rms_px": float(rms),
-        "board_position_std_mm": float(np.sqrt((pos.std(axis=0) ** 2).sum()) * 1000),
-        "board_rotation_std_deg": float(np.degrees(np.sqrt((rot_dev ** 2).mean()))),
-        "methods_differ_mm_deg": [float(np.linalg.norm(out["daniilidis"][:3, 3] - out["tsai"][:3, 3]) * 1000), float(np.degrees(dr))],
+        "board_position_std_mm": spread[best][0], "board_rotation_std_deg": spread[best][1],
+        "method": best, "per_method": {n: {"board_spread_mm_deg": [round(v, 2) for v in spread[n]], "differs_from_chosen_mm_deg": [round(v, 1) for v in diffs[n]]} for n in out},
+        "methods_differ_mm_deg": [dt, dr],
     }
 
 
@@ -189,6 +197,9 @@ def main() -> int:
     parser.add_argument("--max-std-mm", type=float, default=3.0, help="board position spread across views that still counts as a good result")
     parser.add_argument("--max-std-deg", type=float, default=1.0)
     parser.add_argument("--yes", action="store_true", help="skip the confirmation question (you are at the robot with the emergency stop in reach)")
+    parser.add_argument("--max-method-mm", type=float, default=10.0, help="largest disagreement between the hand-eye solvers that still counts as a good result")
+    parser.add_argument("--max-method-deg", type=float, default=3.0)
+    parser.add_argument("--save-views", help="also save the views and hand poses (npz) for offline analysis")
     parser.add_argument("--force", action="store_true", help="write the file even if the quality check fails")
     args = parser.parse_args()
 
@@ -229,11 +240,22 @@ def main() -> int:
     if args.intrinsics:
         d = json.load(open(args.intrinsics))
         known = (np.array(d["K"]), np.array(d["dist"]))
+    if args.save_views:
+        np.savez(args.save_views, obj=np.array([v[0] for v in views], dtype=object), img=np.array([v[1] for v in views], dtype=object),
+                 poses=np.array(poses), size=np.array([image.shape[1], image.shape[0]]))
     res = solve(views, poses, (image.shape[1], image.shape[0]), known)
+    for n, v in res["per_method"].items():
+        print(f"  {n:11s} board spread {v['board_spread_mm_deg'][0]:6.1f} mm {v['board_spread_mm_deg'][1]:5.2f} deg; differs from the chosen ({res['method']}) by {v['differs_from_chosen_mm_deg'][0]:6.1f} mm {v['differs_from_chosen_mm_deg'][1]:5.1f} deg")
     print(f"views used {res['n_views_used']}/{res['n_views']}; reprojection {res['reprojection_rms_px']:.2f} px; board spread across "
           f"views {res['board_position_std_mm']:.1f} mm, {res['board_rotation_std_deg']:.2f} deg; the two solvers differ by "
           f"{res['methods_differ_mm_deg'][0]:.1f} mm, {res['methods_differ_mm_deg'][1]:.2f} deg")
-    good = res["board_position_std_mm"] <= args.max_std_mm and res["board_rotation_std_deg"] <= args.max_std_deg
+    # The board check alone is weak for small motions (any camera pose looks fine if the arm hardly moves), so the solvers must
+    # also agree with each other.
+    agree = res["methods_differ_mm_deg"][0] <= args.max_method_mm and res["methods_differ_mm_deg"][1] <= args.max_method_deg
+    if not agree:
+        print(f"the solvers disagree by up to {res['methods_differ_mm_deg'][0]:.0f} mm / {res['methods_differ_mm_deg'][1]:.0f} deg: the hand-eye is not well determined (too little motion? "
+              "joint readings not in step with the images? try a bigger --amplitude)")
+    good = res["board_position_std_mm"] <= args.max_std_mm and res["board_rotation_std_deg"] <= args.max_std_deg and agree
     if not good and not args.force:
         print("NOT written: the board does not stay put across views, so the result is not trustworthy "
               "(wrong board size? board moved? too little motion?). --force writes it anyway.")
