@@ -78,7 +78,8 @@ class RealTidyBotEnv(gymnasium.Env[TidyBotObservation, RealAction]):
         # refresh interval, so each extra query stretches the gap. The
         # calibration is at most one tick (control_period) stale, which
         # matches the per-iter behaviour of the old inner settle loop.
-        self._converter.update(self._last_obs.map_base_pose, self._last_obs.base_pose)
+        if getattr(self._interface.base_interface, "use_marker", True):  # else the map pose is the last one read: keep the calibration
+            self._converter.update(self._last_obs.map_base_pose, self._last_obs.base_pose)
         target_odom = self._converter.convert_pose(action.base_pose_target_map)
         self._interface.base_interface.execute_action(target_odom)
         self._interface.arm_interface.execute_action(

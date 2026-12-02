@@ -83,6 +83,9 @@ class RealBaseInterface(BaseInterface):
 
         self.marker_detector_client = MarkerDetectorClient(host=marker_detector_host)
         self.last_pose_map = SE2(0, 0, 0)
+        # False: do not ask the marker detector (it can take a second to answer) and report the last pose; for callers that know
+        # the base stands still, such as an arm-only motion.
+        self.use_marker = True
         # The controller's continuous odometry heading as of the last state
         # read; commanded headings are unwrapped onto its branch.
         self._last_odom_heading = 0.0
@@ -93,6 +96,8 @@ class RealBaseInterface(BaseInterface):
         return SE2(base_pose[0], base_pose[1], base_pose[2])
 
     def get_map_base_state(self) -> SE2:
+        if not self.use_marker:
+            return self.last_pose_map
         detector_data = self.marker_detector_client.get_latest()
         if "poses" in detector_data and 0 in detector_data["poses"]:
             pose_map = detector_data["poses"][0]

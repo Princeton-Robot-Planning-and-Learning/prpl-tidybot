@@ -113,6 +113,14 @@ def _wrap(angle: float) -> float:
     return (angle + math.pi) % (2 * math.pi) - math.pi
 
 
+def set_marker(env: RealTidyBotEnv, on: bool) -> None:
+    """Whether the next observations ask the marker detector (on the laptop, and slow when the laptop is busy) for the base's map
+    pose. Off while only the arm moves: the arm's control loop then does not wait for the laptop."""
+    base = getattr(getattr(env, "_interface", None), "base_interface", None)
+    if base is not None and hasattr(base, "use_marker"):
+        base.use_marker = on
+
+
 def settle_at_grasp(env: RealTidyBotEnv, obs, planned: list[float], args: argparse.Namespace, gripper_goal: float = 0.0) -> dict:
     """Hold the arm at the planned grasp joints with the gripper OPEN until it has settled there, so the fingers close on
     the object and not on the air in front of it. Settled: every joint within --settle-tol of the plan and not moving.
@@ -135,6 +143,7 @@ def settle_at_grasp(env: RealTidyBotEnv, obs, planned: list[float], args: argpar
             how = "time limit"
         else:
             prev = list(obs.arm_conf)
+            set_marker(env, False)  # the base stands still: no need to wait for the marker detector
             obs = env.step(TidyBotAction(arm_goal=goal, base_pose_target_map=obs.map_base_pose, gripper_goal=gripper_goal))[0]
             continue
         log(f"SETTLE at the grasp pose: {how} after {waited:.1f} s; worst joint {err:.3f} rad off (tolerance {args.settle_tol})")
@@ -196,7 +205,9 @@ def play(args: argparse.Namespace, trajectory: list) -> dict:
                 settle = settle_at_grasp(env, obs, [grasp_state.get(robot, f"joint_{j + 1}") for j in range(7)], args)
                 obs = settle.pop("obs")
                 result["grasp_settle"] = settle
-                result["grasp_check"] = log_close(grasp_state, obs)
+                set_marker(env, True)  # one fresh look at the base for the check
+                fresh = interface.get_observation()
+                result["grasp_check"] = log_close(grasp_state, fresh)
                 state = perceiver.step(obs, info)
             executor = make_executor()
             executor.set_trajectory(part)
@@ -213,6 +224,10 @@ def play(args: argparse.Namespace, trajectory: list) -> dict:
                 obs, _, _, _, info = env.step(real_action)
                 state = perceiver.step(obs, info)
                 ticks += 1
+                tgt0 = real_action.base_pose_target_map  # decides the next tick: ask the marker detector only while the base is driven
+                driven = (math.hypot(tgt0.x - obs.map_base_pose.x, tgt0.y - obs.map_base_pose.y) > 0.02
+                          or abs(_wrap(tgt0.theta() - obs.map_base_pose.theta())) > 0.03)
+                set_marker(env, driven or ticks % 25 == 0)
                 result["ticks"] = ticks
                 now_map = (obs.map_base_pose.x, obs.map_base_pose.y, obs.map_base_pose.theta())
                 tgt = real_action.base_pose_target_map
@@ -241,6 +256,7 @@ def play(args: argparse.Namespace, trajectory: list) -> dict:
         result.update({"ok": False, "why": f"{type(ex).__name__}: {ex}"})
     finally:
         try:
+            set_marker(env, True)
             obs = interface.get_observation()
             result["final"] = {
                 "base": [obs.map_base_pose.x, obs.map_base_pose.y, obs.map_base_pose.theta()],
