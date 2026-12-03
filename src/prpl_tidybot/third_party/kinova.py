@@ -209,6 +209,67 @@ class TorqueControlledArm:
                 break
             time.sleep(0.01)
 
+    def gripper_to(self, value, timeout=4.0):
+        # High-level gripper move that returns where the fingers stopped: closing on
+        # an object never reaches the commanded value, so wait for them to stop
+        # moving (or the timeout) instead of for the value.
+        assert not self.cyclic_running, "Arm must be in high-level servoing mode"
+        gripper_command = Base_pb2.GripperCommand()
+        gripper_command.mode = Base_pb2.GRIPPER_POSITION
+        finger = gripper_command.gripper.finger.add()
+        finger.value = value
+        self.base.SendGripperCommand(gripper_command)
+        gripper_request = Base_pb2.GripperRequest()
+        gripper_request.mode = Base_pb2.GRIPPER_POSITION
+        deadline = time.time() + timeout
+        time.sleep(0.3)
+        last = self.base.GetMeasuredGripperMovement(gripper_request).finger[0].value
+        while time.time() < deadline:
+            time.sleep(0.15)
+            now = self.base.GetMeasuredGripperMovement(gripper_request).finger[0].value
+            if abs(now - last) < 0.003:
+                return now
+            last = now
+        return last
+
+    def move_angular(self, joint_angles, timeout=20):
+        # Blocking high-level REACH_JOINT_ANGLES move (degrees), as in Jimmy
+        # Wu's KinovaArm.move_angular. Speed is capped by the ANGULAR_TRAJECTORY
+        # soft limits set in set_joint_limits.
+        assert not self.cyclic_running, "Arm must be in high-level servoing mode"
+        base_servo_mode = Base_pb2.ServoingModeInformation()
+        base_servo_mode.servoing_mode = Base_pb2.SINGLE_LEVEL_SERVOING
+        self.base.SetServoingMode(base_servo_mode)
+
+        action = Base_pb2.Action()
+        for i, value in enumerate(joint_angles):
+            joint_angle = action.reach_joint_angles.joint_angles.joint_angles.add()
+            joint_angle.joint_identifier = i
+            joint_angle.value = value
+
+        end_or_abort_event = threading.Event()
+
+        def check(notification):
+            if notification.action_event in [
+                Base_pb2.ACTION_END,
+                Base_pb2.ACTION_ABORT,
+            ]:
+                end_or_abort_event.set()
+
+        notification_handle = self.base.OnNotificationActionTopic(
+            check, Base_pb2.NotificationOptions()
+        )
+        try:
+            self.base.ExecuteAction(action)
+            end_or_abort_event.wait(timeout)
+        finally:
+            self.base.Unsubscribe(notification_handle)
+
+    def get_measured_joint_angles(self):
+        # High-level joint angles in degrees (valid outside the cyclic loop).
+        joint_angles = self.base.GetMeasuredJointAngles()
+        return [joint_angle.value for joint_angle in joint_angles.joint_angles]
+
     def open_gripper(self):
         self._gripper_position_command(0)
 
@@ -509,6 +570,19 @@ class DeviceConnection:
             router_options.timeout_ms = 1000
             self.session_manager.CloseSession(router_options)
         self.transport.disconnect()
+
+
+def stop_arm_motion() -> None:
+    # Halt any high-level action (e.g. a move_angular running in the arm server) from
+    # a fresh Kortex session, so it works from any process even if the session that
+    # started the action is blocked or gone.
+    _import_kortex()
+    connection = DeviceConnection.createTcpConnection()
+    router = connection.__enter__()
+    try:
+        BaseClient(router).Stop()
+    finally:
+        connection.__exit__()
 
 
 def grav_comp_control_callback(arm):
