@@ -20,21 +20,19 @@ _logger = logging.getLogger(__name__)
 class RealTidyBotEnv(gymnasium.Env[TidyBotObservation, RealAction]):
     """Gymnasium environment for the real TidyBot++.
 
-    `step` issues one command to each sub-interface and returns a fresh
-    observation after `control_period`. Re-projection of the action's map-frame
-    base target into the base controller's odom frame happens here because the
-    map/odom transform is a property of this env's perception pipeline (marker
-    detector + base controller). Trajectory tracking — including convergence
-    tolerances and any inner settle loop — lives in the configured
-    `PlanExecutor`, not here.
+    `step` issues one command to each sub-interface and returns a fresh observation
+    after `control_period`. Re-projection of the action's map-frame base target into the
+    base controller's odom frame happens here because the map/odom transform is a
+    property of this env's perception pipeline (marker detector + base controller).
+    Trajectory tracking — including convergence tolerances and any inner settle loop —
+    lives in the configured `PlanExecutor`, not here.
 
-    A `TeleopHandoff` action instead releases the arm to its onboard
-    controller, blocks on `prompt_fn` until the operator reports done, and
-    re-acquires the arm; the observation returned is taken after the
-    hand-back. `prompt_fn` defaults to stdin.
+    A `TeleopHandoff` action instead releases the arm to its onboard controller, blocks
+    on `prompt_fn` until the operator reports done, and re-acquires the arm; the
+    observation returned is taken after the hand-back. `prompt_fn` defaults to stdin.
 
-    Reward is always 0 and terminated / truncated are always False: the real
-    environment has no task semantics. Convergence is the executor's call.
+    Reward is always 0 and terminated / truncated are always False: the real environment
+    has no task semantics. Convergence is the executor's call.
     """
 
     def __init__(
@@ -78,8 +76,12 @@ class RealTidyBotEnv(gymnasium.Env[TidyBotObservation, RealAction]):
         # refresh interval, so each extra query stretches the gap. The
         # calibration is at most one tick (control_period) stale, which
         # matches the per-iter behaviour of the old inner settle loop.
-        if getattr(self._interface.base_interface, "use_marker", True):  # else the map pose is the last one read: keep the calibration
-            self._converter.update(self._last_obs.map_base_pose, self._last_obs.base_pose)
+        if getattr(
+            self._interface.base_interface, "use_marker", True
+        ):  # else the map pose is the last one read: keep the calibration
+            self._converter.update(
+                self._last_obs.map_base_pose, self._last_obs.base_pose
+            )
         target_odom = self._converter.convert_pose(action.base_pose_target_map)
         self._interface.base_interface.execute_action(target_odom)
         self._interface.arm_interface.execute_action(

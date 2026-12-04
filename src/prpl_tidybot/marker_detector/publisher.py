@@ -36,7 +36,10 @@ class Publisher:
         self.timestamp: Optional[float] = None
 
     def get_data(self) -> Any:
-        """Produce the next payload. Subclasses override; base impl is a heartbeat."""
+        """Produce the next payload.
+
+        Subclasses override; base impl is a heartbeat.
+        """
         time.sleep(0.033)
         return {"timestamp": time.time()}
 
@@ -71,7 +74,13 @@ class Publisher:
             # The same exchange, in the same order, as `Listener.accept` with a key.
             deliver_challenge(conn, CONN_AUTHKEY)
             answer_challenge(conn, CONN_AUTHKEY)
-        except (AuthenticationError, EOFError, OSError, AssertionError, ValueError) as e:
+        except (
+            AuthenticationError,
+            EOFError,
+            OSError,
+            AssertionError,
+            ValueError,
+        ) as e:
             print(f"Rejected a connection: {type(e).__name__}")
             conn.close()
             return

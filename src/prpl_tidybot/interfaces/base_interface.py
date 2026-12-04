@@ -17,14 +17,14 @@ from prpl_tidybot.third_party.constants import (
 
 
 def unwrap_heading(target: float, reference: float) -> float:
-    """``target`` expressed on the same branch of the angle as ``reference``: the
-    value within pi of ``reference`` that is equivalent to ``target`` modulo 2 pi.
+    """``target`` expressed on the same branch of the angle as ``reference``: the value
+    within pi of ``reference`` that is equivalent to ``target`` modulo 2 pi.
 
-    The base controller integrates its odometry heading continuously (it can
-    read 3.5 rad after a few turns) and tracks a target heading as a plain
-    number, while an :class:`SE2` heading is always wrapped to (-pi, pi]. A
-    wrapped target handed to the controller when its heading sits past the
-    wrap is up to 2 pi away, and the base spins a full turn to reach it.
+    The base controller integrates its odometry heading continuously (it can read 3.5
+    rad after a few turns) and tracks a target heading as a plain number, while an
+    :class:`SE2` heading is always wrapped to (-pi, pi]. A wrapped target handed to the
+    controller when its heading sits past the wrap is up to 2 pi away, and the base
+    spins a full turn to reach it.
     """
     return reference + math.atan2(
         math.sin(target - reference), math.cos(target - reference)
@@ -69,9 +69,11 @@ class FakeBaseInterface(BaseInterface):
 
 
 class RealBaseInterface(BaseInterface):
-    """Real base interface. State reading is wired to the TidyBot base
-    controller (odom frame) and the marker detector (map frame).
-    Action execution is not yet implemented."""
+    """Real base interface.
+
+    State reading is wired to the TidyBot base controller (odom frame) and the marker
+    detector (map frame). Action execution is not yet implemented.
+    """
 
     def __init__(self, marker_detector_host: str = SERVER_HOSTNAME) -> None:
         self.base_manager = BaseManager(
@@ -83,7 +85,8 @@ class RealBaseInterface(BaseInterface):
 
         self.marker_detector_client = MarkerDetectorClient(host=marker_detector_host)
         self.last_pose_map = SE2(0, 0, 0)
-        # False: do not ask the marker detector (it can take a second to answer) and report the last pose; for callers that know
+        # False: do not ask the marker detector (it can take a second to answer) and
+        # report the last pose; for callers that know
         # the base stands still, such as an arm-only motion.
         self.use_marker = True
         # The controller's continuous odometry heading as of the last state

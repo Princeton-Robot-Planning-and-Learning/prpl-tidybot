@@ -1,18 +1,24 @@
-"""Latest wrist and base camera frames over HTTP, for off-robot snapshots. Runs on the robot computer (NUC).
+"""Latest wrist and base camera frames over HTTP, for off-robot snapshots.
 
+Runs on the robot computer (NUC).
 Run it on the NUC (`.tmuxinator.yml` does), from the repo folder:
 
   python scripts/run_robot_image_server.py
 
     GET /wrist, GET /base  ->  200 image/jpeg (the newest frame)
                            ->  503 when that camera has no fresh frame
-    GET /                  ->  JSON: seconds since each camera's last frame (null: none yet)
+    GET /                  ->  JSON: seconds since each camera's last frame (null: none
+    yet)
 
-Each camera has its own thread that (re)opens it until it works, so one camera being off (the arm is powered
-down, the webcam is unplugged) does not affect the other, and it comes back without a restart. Needs neither
-the arm server nor the base server, sends no commands to the robot and changes no arm camera settings.
+Each camera has its own thread that (re)opens it until it works, so one camera being off
+(the arm is powered
+down, the webcam is unplugged) does not affect the other, and it comes back without a
+restart. Needs neither
+the arm server nor the base server, sends no commands to the robot and changes no arm
+camera settings.
 
-Plain HTTP with only GET: nothing received from the network is deserialised. There is no authentication:
+Plain HTTP with only GET: nothing received from the network is deserialised. There is no
+authentication:
 anyone on the robot network can fetch images.
 """
 
@@ -27,7 +33,8 @@ from typing import Any
 import cv2 as cv
 
 DEFAULT_PORT = 8600
-# As in prpl-tidybot: third_party/cameras.py (KinovaCamera) and third_party/constants.py (BASE_CAMERA_SERIAL).
+# As in prpl-tidybot: third_party/cameras.py (KinovaCamera) and third_party/constants.py
+# (BASE_CAMERA_SERIAL).
 WRIST_SOURCE = (
     "rtspsrc location=rtsp://192.168.1.10/color latency=0 ! decodebin ! videoconvert ! "
     "appsink sync=false max-buffers=1 drop=true"
@@ -48,7 +55,9 @@ class LatestFrame:
         threading.Thread(target=self._run, daemon=True).start()
 
     def _open(self) -> Any:
-        if " ! " in self.source:  # a GStreamer pipeline (needs OpenCV built with GStreamer)
+        if (
+            " ! " in self.source
+        ):  # a GStreamer pipeline (needs OpenCV built with GStreamer)
             return cv.VideoCapture(self.source, cv.CAP_GSTREAMER)
         cap = cv.VideoCapture(self.source)
         cap.set(cv.CAP_PROP_FOURCC, cv.VideoWriter.fourcc("M", "J", "P", "G"))
