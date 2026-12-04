@@ -9,7 +9,9 @@
 # pylint: disable=all
 
 import math
+import os
 import time
+import traceback
 
 import numpy as np
 from ruckig import InputParameter, OutputParameter, Result, Ruckig
@@ -38,6 +40,18 @@ class LowPassFilter:
         return self.y
 
 
+_DIAG_LAST = [0.0]
+
+
+def _diag(message):
+    now = time.time()
+    if now - _DIAG_LAST[0] < 0.5:  # the callback runs at 1 kHz: do not flood
+        return
+    _DIAG_LAST[0] = now
+    with open(os.path.expanduser("~/arm_controller.log"), "a") as f:
+        f.write("%s %s\n" % (time.strftime("%H:%M:%S"), message))
+
+
 class JointCompliantController:
     def __init__(self, command_queue):
         self.q_s = None
@@ -57,6 +71,14 @@ class JointCompliantController:
         self.otg_res = None
 
     def control_callback(self, arm):
+        # Diagnostic: the callback's exceptions and the trajectory generator's errors go to ~/arm_controller.log (a stalled arm leaves no trace).
+        try:
+            return self._control_callback(arm)
+        except BaseException:
+            _diag("EXCEPTION in control_callback:\n" + traceback.format_exc())
+            raise
+
+    def _control_callback(self, arm):
         # Initialize variables on first call
         if self.q_s is None:
             self.q_s = arm.q.copy()
@@ -108,6 +130,10 @@ class JointCompliantController:
         # Update OTG
         if self.otg_res == Result.Working:
             self.otg_res = self.otg.update(self.otg_inp, self.otg_out)
+            if self.otg_res not in (Result.Working, Result.Finished):
+                _diag("OTG result %s: target %s current %s velocity %s" % (
+                    self.otg_res, np.round(self.otg_inp.target_position, 3), np.round(self.otg_inp.current_position, 3),
+                    np.round(self.otg_inp.current_velocity, 3)))
             self.otg_out.pass_to_input(self.otg_inp)
             self.q_d[:] = self.otg_out.new_position
             self.dq_d[:] = self.otg_out.new_velocity
