@@ -13,8 +13,10 @@ CAMERA_SERVER_PORTS = (6000, 6001)
 # (e.g. the video recorder on the NUC).
 CEILING_IMAGE_PORT = 6003
 # JPEG color + 16-bit PNG depth from the RealSense D455 (see
-# `RealSenseImagePublisher`). Stream settings are conservative so they also fit
-# a USB 2 link.
+# `RealSenseImagePublisher`). The publisher streams the highest resolution at
+# which the device offers matching color and depth (1280x720; 30 fps on USB 3,
+# 5 fps on USB 2); the values below are only the fallback when the device's
+# modes cannot be read.
 REALSENSE_IMAGE_PORT = 6004
 REALSENSE_WIDTH = 640
 REALSENSE_HEIGHT = 480

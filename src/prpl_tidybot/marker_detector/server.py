@@ -365,6 +365,7 @@ def main(
     inverse_heading: bool = True,
     lab: str | None = None,
     realsense: bool = False,
+    realsense_size: tuple[int | None, int | None, int | None] = (None, None, None),
 ) -> None:
     """Spawn the camera-server subprocesses, then run the detector publisher.
 
@@ -402,7 +403,11 @@ def main(
     # Optional RealSense color+depth publisher on its own port. Needs
     # `pyrealsense2` on this host, hence opt-in.
     if realsense:
-        realsense_publisher = RealSenseImagePublisher(hostname=host)
+        width, height, fps = realsense_size
+        realsense_publisher = RealSenseImagePublisher(
+            hostname=host, width=width, height=height, fps=fps
+        )
+        print(f"RealSense streaming {realsense_publisher.mode}", flush=True)
         Thread(target=realsense_publisher.run, daemon=True).start()
 
     MarkerDetectorServer(
@@ -450,6 +455,15 @@ def cli() -> None:
             " (requires pyrealsense2)."
         ),
     )
+    parser.add_argument("--realsense-width", type=int, default=None)
+    parser.add_argument("--realsense-height", type=int, default=None)
+    parser.add_argument(
+        "--realsense-fps",
+        type=int,
+        default=None,
+        help="Override the RealSense mode (default: the highest resolution with"
+        " matching color and depth, then the highest fps).",
+    )
     args = parser.parse_args()
     main(
         host=args.host,
@@ -458,6 +472,11 @@ def cli() -> None:
         inverse_heading=args.inverse_heading,
         lab=args.lab,
         realsense=args.realsense,
+        realsense_size=(
+            args.realsense_width,
+            args.realsense_height,
+            args.realsense_fps,
+        ),
     )
 
 
