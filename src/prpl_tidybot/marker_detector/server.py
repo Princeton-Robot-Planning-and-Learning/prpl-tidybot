@@ -203,8 +203,15 @@ class Detector:
                         h = math.atan2(dy, dx) + self.angle_offsets[(idx1, idx2)]
                         h = (h + math.pi) % (2 * math.pi) - math.pi
                         headings_pairs.append(h)
+                # Circular mean: the pair headings can straddle +-pi (-3.139, 3.139),
+                # where a plain mean gives -1.05 instead of -3.14 (a wrong pose).
                 heading = (
-                    float(np.array(headings_pairs, dtype=np.float32).mean())
+                    float(
+                        np.arctan2(
+                            np.sin(headings_pairs).mean(),
+                            np.cos(headings_pairs).mean(),
+                        )
+                    )
                     if headings_pairs
                     else None
                 )
